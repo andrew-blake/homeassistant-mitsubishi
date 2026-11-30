@@ -205,18 +205,19 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
         Within the grace period nothing is sent, so the AC keeps the last
         remote temperature it was given.
         """
+        title = self.config_entry.title if self.config_entry else ""
         held = time.monotonic() - self._last_remote_temp_ok
         if held < REMOTE_TEMP_GRACE_PERIOD:
             _LOGGER.info(
                 "[%s] Keeping last remote temperature (%.0f of %d s grace)",
-                self._config_entry.title,
+                title,
                 held,
                 REMOTE_TEMP_GRACE_PERIOD,
             )
             return
         _LOGGER.warning(
             "[%s] No remote temperature for %d s, AC using its internal sensor",
-            self._config_entry.title,
+            title,
             REMOTE_TEMP_GRACE_PERIOD,
         )
         await self.hass.async_add_executor_job(self.controller.set_current_temperature, None)
