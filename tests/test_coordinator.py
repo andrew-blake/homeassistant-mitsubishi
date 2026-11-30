@@ -13,6 +13,7 @@ from custom_components.mitsubishi.const import (
     CONF_EXTERNAL_TEMP_ENTITY,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    REMOTE_TEMP_GRACE_PERIOD,
 )
 from custom_components.mitsubishi.coordinator import MitsubishiDataUpdateCoordinator
 
@@ -263,6 +264,7 @@ async def test_send_remote_temperature_entity_not_found(
         hass, mock_mitsubishi_controller, mock_config_entry_experimental
     )
     coordinator._remote_temp_mode = True
+    _expire_grace(coordinator)
     # sensor.room_temp is not set in hass.states, so get() returns None
 
     with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
@@ -292,6 +294,7 @@ async def test_send_remote_temperature_entity_unavailable(
         hass, mock_mitsubishi_controller, mock_config_entry_experimental
     )
     coordinator._remote_temp_mode = True
+    _expire_grace(coordinator)
 
     with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
         await coordinator._send_remote_temperature()
@@ -320,6 +323,7 @@ async def test_send_remote_temperature_entity_unknown(
         hass, mock_mitsubishi_controller, mock_config_entry_experimental
     )
     coordinator._remote_temp_mode = True
+    _expire_grace(coordinator)
 
     with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
         await coordinator._send_remote_temperature()
@@ -348,6 +352,7 @@ async def test_send_remote_temperature_invalid_value(
         hass, mock_mitsubishi_controller, mock_config_entry_experimental
     )
     coordinator._remote_temp_mode = True
+    _expire_grace(coordinator)
 
     with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
         await coordinator._send_remote_temperature()
@@ -379,3 +384,74 @@ async def test_send_remote_temperature_success(
         mock_executor.assert_called_once()
         # Remote mode should remain enabled on success
         assert coordinator._remote_temp_mode is True
+
+
+def _expire_grace(coordinator):
+    """Move the last good send back past the grace period."""
+    coordinator._last_remote_temp_ok -= REMOTE_TEMP_GRACE_PERIOD + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity_state", [None, STATE_UNAVAILABLE, STATE_UNKNOWN, "not_a_number"])
+async def test_send_remote_temperature_holds_last_value_within_grace(
+    hass, mock_mitsubishi_controller, mock_config_entry_experimental, entity_state
+):
+    """At startup (or a short sensor blip) the AC keeps the last fed value.
+
+    Falling back to the internal sensor at once made a heating AC start a
+    minimum-length run on every HA restart, because the external entity
+    isn't loaded yet on the first poll.
+    """
+    mock_config_entry_experimental.add_to_hass(hass)
+    if entity_state is not None:
+        hass.states.async_set("sensor.room_temp", entity_state)
+
+    coordinator = MitsubishiDataUpdateCoordinator(
+        hass, mock_mitsubishi_controller, mock_config_entry_experimental
+    )
+    coordinator._remote_temp_mode = True
+
+    with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
+        await coordinator._send_remote_temperature()
+
+        mock_executor.assert_not_called()
+        assert coordinator._remote_temp_mode is True
+
+
+@pytest.mark.asyncio
+async def test_send_remote_temperature_success_restarts_grace(
+    hass, mock_mitsubishi_controller, mock_config_entry_experimental
+):
+    """A good send restarts the grace period, so a later blip holds the value."""
+    mock_config_entry_experimental.add_to_hass(hass)
+    coordinator = MitsubishiDataUpdateCoordinator(
+        hass, mock_mitsubishi_controller, mock_config_entry_experimental
+    )
+    coordinator._remote_temp_mode = True
+    _expire_grace(coordinator)
+
+    hass.states.async_set("sensor.room_temp", "21.5")
+    with patch.object(hass, "async_add_executor_job", AsyncMock()):
+        await coordinator._send_remote_temperature()
+
+    hass.states.async_set("sensor.room_temp", STATE_UNAVAILABLE)
+    with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
+        await coordinator._send_remote_temperature()
+
+        mock_executor.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_remote_temp_mode_enable_sends_nothing(
+    hass, mock_mitsubishi_controller, mock_config_entry_experimental
+):
+    """Enabling remote mode must not switch the AC to its internal sensor."""
+    mock_config_entry_experimental.add_to_hass(hass)
+    coordinator = MitsubishiDataUpdateCoordinator(
+        hass, mock_mitsubishi_controller, mock_config_entry_experimental
+    )
+
+    with patch.object(hass, "async_add_executor_job", AsyncMock()) as mock_executor:
+        await coordinator.set_remote_temp_mode(True)
+
+        mock_executor.assert_not_called()

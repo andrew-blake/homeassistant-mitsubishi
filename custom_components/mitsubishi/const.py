@@ -25,6 +25,12 @@ CONF_EXPERIMENTAL_FEATURES = "experimental_features"
 # Remote Temperature Configuration (experimental)
 CONF_EXTERNAL_TEMP_ENTITY = "external_temperature_entity"
 CONF_REMOTE_TEMP_MODE = "remote_temp_mode"
+# How long the AC keeps the last remote temperature when the external entity
+# is missing, unavailable or invalid, before falling back to its internal
+# sensor. Covers HA startup (the entity loads after the first poll) and short
+# sensor dropouts. The AC holds the last value it was sent, so not sending is
+# enough to keep it.
+REMOTE_TEMP_GRACE_PERIOD = 300  # seconds
 
 # Temperature Source Modes
 TEMP_SOURCE_INTERNAL = "Internal"
