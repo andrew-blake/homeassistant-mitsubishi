@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
@@ -17,6 +18,7 @@ from .const import (
     CONF_REMOTE_TEMP_MODE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    REMOTE_TEMP_GRACE_PERIOD,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +48,10 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
         # Load persisted remote temperature mode (AC doesn't report it, so we track it)
         self._remote_temp_mode = config_entry.options.get(CONF_REMOTE_TEMP_MODE, False)
         self._startup_mode_applied = False
+        # Start of the current grace period: startup counts as a good send,
+        # so a not-yet-loaded external entity doesn't switch the AC to its
+        # internal sensor on the first poll.
+        self._last_remote_temp_ok = time.monotonic()
 
         # Log the loaded state for debugging persistence issues
         _LOGGER.info(
@@ -149,27 +155,25 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
 
         if state is None:
             _LOGGER.warning(
-                "[%s External temperature entity %s not found, "
-                "temporarily using internal sensor (will retry)",
+                "[%s] External temperature entity %s not found, will retry",
                 self.config_entry.title,
                 external_entity_id,
             )
-            # Tell AC to use internal sensor temporarily, but don't disable remote mode
-            # so we automatically resume when the entity becomes available
-            await self.hass.async_add_executor_job(self.controller.set_current_temperature, None)
+            # Keep remote mode enabled so we automatically resume when the
+            # entity becomes available
+            await self._fall_back_to_internal()
             return
 
         if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             _LOGGER.warning(
-                "[%s] External temperature entity %s is %s, "
-                "temporarily using internal sensor (will retry)",
+                "[%s] External temperature entity %s is %s, will retry",
                 self.config_entry.title,
                 external_entity_id,
                 state.state,
             )
-            # Tell AC to use internal sensor temporarily, but don't disable remote mode
-            # so we automatically resume when the entity becomes available
-            await self.hass.async_add_executor_job(self.controller.set_current_temperature, None)
+            # Keep remote mode enabled so we automatically resume when the
+            # entity becomes available
+            await self._fall_back_to_internal()
             return
 
         try:
@@ -183,15 +187,37 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
             await self.hass.async_add_executor_job(
                 self.controller.set_current_temperature, temperature
             )
+            self._last_remote_temp_ok = time.monotonic()
         except (ValueError, TypeError) as e:
             _LOGGER.error(
-                "[%s] Invalid temperature value '%s' from %s: %s, "
-                "temporarily using internal sensor (will retry)",
+                "[%s] Invalid temperature value '%s' from %s: %s, will retry",
                 self.config_entry.title,
                 state.state,
                 external_entity_id,
                 e,
             )
-            # Tell AC to use internal sensor temporarily, but don't disable remote mode
-            # Invalid values might be transient (e.g., during sensor reconfiguration)
-            await self.hass.async_add_executor_job(self.controller.set_current_temperature, None)
+            # Keep remote mode enabled: invalid values might be transient
+            # (e.g., during sensor reconfiguration)
+            await self._fall_back_to_internal()
+
+    async def _fall_back_to_internal(self) -> None:
+        """Switch the AC to its internal sensor once the grace period has passed.
+
+        Within the grace period nothing is sent, so the AC keeps the last
+        remote temperature it was given.
+        """
+        held = time.monotonic() - self._last_remote_temp_ok
+        if held < REMOTE_TEMP_GRACE_PERIOD:
+            _LOGGER.info(
+                "[%s] Keeping last remote temperature (%.0f of %d s grace)",
+                self._config_entry.title,
+                held,
+                REMOTE_TEMP_GRACE_PERIOD,
+            )
+            return
+        _LOGGER.warning(
+            "[%s] No remote temperature for %d s, AC using its internal sensor",
+            self._config_entry.title,
+            REMOTE_TEMP_GRACE_PERIOD,
+        )
+        await self.hass.async_add_executor_job(self.controller.set_current_temperature, None)
